@@ -1,14 +1,15 @@
 ﻿using Activity.Api.Controllers;
 using Activity.Api.Domain;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
-using Xunit;
 
 namespace Activity.Tests;
 
+[TestClass]
 public class ActivitiesControllerTests
 {
-    [Fact]
+    [TestMethod]
     public void GetMemberStatus_CallsRepository_AndReturnsOk()
     {
         // Arrange
@@ -24,8 +25,9 @@ public class ActivitiesControllerTests
         var result = controller.GetMemberStatus(memberId);
 
         // Assert
-        var okResult = Assert.IsType<OkObjectResult>(result);
-        Assert.Equal(200, okResult.StatusCode);
+        var okResult = result as OkObjectResult;
+        Assert.IsNotNull(okResult);
+        Assert.AreEqual(200, okResult.StatusCode);
         mockRepo.Verify(r => r.GetLastActivity(memberId), Times.Once);
-    } 
+    }
 }
