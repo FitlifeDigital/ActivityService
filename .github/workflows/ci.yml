@@ -1,0 +1,32 @@
+name: CI - Build og Test
+
+on:
+  push:
+    branches: [ develop, main ]
+  pull_request:
+    branches: [ develop, main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Hent kode
+        uses: actions/checkout@v4
+
+      - name: Opsæt .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore NuGet-pakker
+        run: dotnet restore ActivityService.sln
+
+      - name: Build solution
+        run: dotnet build ActivityService.sln --no-restore --configuration Release
+
+      - name: Kør unit tests
+        run: dotnet test ActivityService.sln --no-build --configuration Release --verbosity normal
