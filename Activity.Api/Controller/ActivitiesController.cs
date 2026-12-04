@@ -21,6 +21,10 @@ public class ActivitiesController : ControllerBase
         if (request.MemberId == Guid.Empty)
             return BadRequest("MemberId skal være et gyldigt GUID.");
 
+        // NYT: Afviser tom ActivityType med 400 Bad Request til fejltest i Postman
+        if (string.IsNullOrWhiteSpace(request.ActivityType))
+            return BadRequest("ActivityType mangler.");
+
         var timestamp = request.OccurredAtUtc ?? DateTime.UtcNow;
         _repository.SaveLastActivity(request.MemberId, timestamp);
 
@@ -42,6 +46,8 @@ public class ActivitiesController : ControllerBase
         {
             MemberId = id,
             Status = isInactive ? "Inactive" : "Active",
+            // NYT: Bruger vores TDD-metode i API-svaret (returnerer antal dage eller -1)
+            DaysSinceLastActivity = _policy.DaysSinceLastActivity(lastActivity, DateTime.UtcNow),
             LastActivityUtc = lastActivity
         });
     }
@@ -49,6 +55,6 @@ public class ActivitiesController : ControllerBase
 
 public record RegisterActivityRequest(
     Guid MemberId,
-    string ActivityType,
+    string? ActivityType, // NYT: '?' tillader null, så vores eget tjek ovenfor fanger det
     DateTime? OccurredAtUtc = null
 );
