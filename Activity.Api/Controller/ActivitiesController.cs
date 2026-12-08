@@ -52,8 +52,8 @@ public class ActivitiesController : ControllerBase
         var daysSince = _policy.DaysSinceLastActivity(lastActivity, DateTime.UtcNow);
 
         // Hvis medlemmet er inaktivt (og har trænet før), sendes event asynkront til RabbitMQ
-        if (isInactive && daysSince > 0 && _eventPublisher is not null)
-            await _eventPublisher.PublishMemberInactiveAsync(id, daysSince);
+        if (isInactive && lastActivity is not null && daysSince > 0 && _eventPublisher is not null)
+            await _eventPublisher.PublishMemberInactiveAsync(id, lastActivity.Value, daysSince);
 
         return Ok(new
         {

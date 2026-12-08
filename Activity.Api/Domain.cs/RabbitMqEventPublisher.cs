@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using RabbitMQ.Client;
 
@@ -6,28 +7,29 @@ namespace Activity.Api.Domain;
 // Interface gør koden løst koblet, så vi kan mocke RabbitMQ med Moq i vores unit tests
 public interface IInactivityEventPublisher
 {
-    Task PublishMemberInactiveAsync(Guid memberId, int inactiveDays);
+    Task PublishMemberInactiveAsync(Guid memberId, DateTime lastActivityUtc, int inactiveDays);
 }
 
 // Sender "MedlemBlevInaktiv"-beskeder til RabbitMQ (Producer)
 public class RabbitMqEventPublisher(IConfiguration config) : IInactivityEventPublisher
 {
-    public async Task PublishMemberInactiveAsync(Guid memberId, int inactiveDays)
+    // Husker hvilke (medlem, sidste aktivitet) der allerede er sendt event for
+    private readonly ConcurrentDictionary<(Guid, DateTime), bool> _sent = new();
+
+    public async Task PublishMemberInactiveAsync(Guid memberId, DateTime lastActivityUtc, int inactiveDays)
     {
+        // Sikrer at MedlemBlevInaktiv kun sendes én gang pr. inaktiv periode (rapport s. 27)
+        if (!_sent.TryAdd((memberId, lastActivityUtc), true))
+            return;
+
         try
         {
-            // Henter RabbitMQ-adressen fra Docker Compose ("rabbitmq") eller bruger "localhost" lokalt
             var host = config["RabbitMq:Host"] ?? "localhost";
             var factory = new ConnectionFactory { HostName = host };
 
-            // Åbner forbindelse og kanal til RabbitMQ (lukkes automatisk ved "await using")
             await using var connection = await factory.CreateConnectionAsync();
             await using var channel = await connection.CreateChannelAsync();
 
-            // Opretter køen, hvis den ikke findes i forvejen:
-            // durable: true = køen overlever hvis RabbitMQ genstarter
-            // exclusive: false = andre services (FollowUpService) må gerne læse fra køen
-            // autoDelete: false = køen slettes ikke, selvom ingen lytter lige nu
             await channel.QueueDeclareAsync(
                 queue: "medlem-blev-inaktiv",
                 durable: true,
@@ -35,11 +37,9 @@ public class RabbitMqEventPublisher(IConfiguration config) : IInactivityEventPub
                 autoDelete: false,
                 arguments: null);
 
-            // Vi sender KUN MemberId og InactiveDays (ingen TrainerId/samtykke -> undgår pass-through coupling)
-            // Laver C#-objektet om til JSON-bytes, som RabbitMQ kan transportere
-            var body = JsonSerializer.SerializeToUtf8Bytes(new { memberId, inactiveDays });
+            // Sender kun vores eget domæne: memberId, lastActivityUtc og inactiveDays (rapport s. 28)
+            var body = JsonSerializer.SerializeToUtf8Bytes(new { memberId, lastActivityUtc, inactiveDays });
 
-            // Lægger beskeden i køen "medlem-blev-inaktiv" (tom exchange = standard direct exchange)
             await channel.BasicPublishAsync(
                 exchange: string.Empty,
                 routingKey: "medlem-blev-inaktiv",
@@ -47,7 +47,8 @@ public class RabbitMqEventPublisher(IConfiguration config) : IInactivityEventPub
         }
         catch
         {
-            // Hvis RabbitMQ er slukket under lokal udvikling, lader vi ikke hele API'et crashe
+            // Hvis RabbitMQ ikke kører lokalt, fjerner vi markeringen og lader ikke API'et crashe
+            _sent.TryRemove((memberId, lastActivityUtc), out _);
         }
     }
 }
