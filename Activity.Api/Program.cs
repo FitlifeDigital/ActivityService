@@ -8,8 +8,10 @@ builder.Services.AddSwaggerGen();
 builder.Services.AddHealthChecks();
 
 // Registrér InactivityPolicy (skift til TimeSpan.FromMinutes(1) ved demo)
+// Dependency Injection: registrerer regel (14 dage), lager og RabbitMQ-afsender
 builder.Services.AddSingleton(new InactivityPolicy(TimeSpan.FromDays(14)));
 builder.Services.AddSingleton<IActivityRepository, InMemoryActivityRepository>();
+builder.Services.AddSingleton<IInactivityEventPublisher, RabbitMqEventPublisher>();
 
 var app = builder.Build();
 

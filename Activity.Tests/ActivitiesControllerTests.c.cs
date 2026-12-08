@@ -9,65 +9,68 @@ namespace Activity.Tests;
 [TestClass]
 public class ActivitiesControllerTests
 {
-    // UÆNDRET: Din eksisterende test for GET /members/{id}/status
+    // Tester at GET status henter fra repository og svarer 200 OK
     [TestMethod]
-    public void GetMemberStatus_CallsRepository_AndReturnsOk()
+    public async Task GetMemberStatus_CallsRepository_AndReturnsOk()
     {
-        // Arrange
         var memberId = Guid.NewGuid();
         var mockRepo = new Mock<IActivityRepository>();
         mockRepo.Setup(r => r.GetLastActivity(memberId))
             .Returns(DateTime.UtcNow.AddDays(-2));
 
-        var policy = new InactivityPolicy(TimeSpan.FromDays(14));
-        var controller = new ActivitiesController(mockRepo.Object, policy);
+        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
+        var result = await controller.GetMemberStatus(memberId);
 
-        // Act
-        var result = controller.GetMemberStatus(memberId);
-
-        // Assert
         var okResult = result as OkObjectResult;
         Assert.IsNotNull(okResult);
         Assert.AreEqual(200, okResult.StatusCode);
         mockRepo.Verify(r => r.GetLastActivity(memberId), Times.Once);
     }
 
-    // NYT: Tester succes på POST /activities med Moq (201 Created og gemmer 1 gang)
+    // Tester at gyldig POST aktivitet gemmes én gang og giver 201 Created
     [TestMethod]
     public void RegisterActivity_ValidRequest_ReturnsCreated()
     {
-        // Arrange
         var memberId = Guid.NewGuid();
         var mockRepo = new Mock<IActivityRepository>();
-        var policy = new InactivityPolicy(TimeSpan.FromDays(14));
-        var controller = new ActivitiesController(mockRepo.Object, policy);
+        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
 
-        // Act
         var result = controller.RegisterActivity(new RegisterActivityRequest(memberId, "Fitness"));
 
-        // Assert
         var created = result as CreatedResult;
         Assert.IsNotNull(created);
         Assert.AreEqual(201, created.StatusCode);
         mockRepo.Verify(r => r.SaveLastActivity(memberId, It.IsAny<DateTime>()), Times.Once);
     }
 
-    // NYT: Tester fejlscenarie på POST /activities med Moq (400 Bad Request og gemmer aldrig)
+    // Tester at ugyldigt MemberId afvises med 400 Bad Request og aldrig gemmes
     [TestMethod]
     public void RegisterActivity_EmptyMemberId_ReturnsBadRequest()
     {
-        // Arrange
         var mockRepo = new Mock<IActivityRepository>();
-        var policy = new InactivityPolicy(TimeSpan.FromDays(14));
-        var controller = new ActivitiesController(mockRepo.Object, policy);
+        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
 
-        // Act
         var result = controller.RegisterActivity(new RegisterActivityRequest(Guid.Empty, "Fitness"));
 
-        // Assert
         var badRequest = result as BadRequestObjectResult;
         Assert.IsNotNull(badRequest);
         Assert.AreEqual(400, badRequest.StatusCode);
         mockRepo.Verify(r => r.SaveLastActivity(It.IsAny<Guid>(), It.IsAny<DateTime>()), Times.Never);
+    }
+
+    // Tester med Moq at RabbitMQ-eventet bliver sendt, når et medlem har været inaktivt i 15 dage
+    [TestMethod]
+    public async Task GetMemberStatus_InactiveMember_PublishesEvent()
+    {
+        var memberId = Guid.NewGuid();
+        var mockRepo = new Mock<IActivityRepository>();
+        mockRepo.Setup(r => r.GetLastActivity(memberId)).Returns(DateTime.UtcNow.AddDays(-15));
+        var mockPublisher = new Mock<IInactivityEventPublisher>();
+
+        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)), mockPublisher.Object);
+        await controller.GetMemberStatus(memberId);
+
+        // Bekræfter at PublishMemberInactiveAsync blev kaldt præcis 1 gang med >= 14 dage
+        mockPublisher.Verify(p => p.PublishMemberInactiveAsync(memberId, It.Is<int>(d => d >= 14)), Times.Once);
     }
 }
