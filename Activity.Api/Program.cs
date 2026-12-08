@@ -9,7 +9,9 @@ builder.Services.AddHealthChecks();
 
 // Registrér InactivityPolicy (skift til TimeSpan.FromMinutes(1) ved demo)
 // Dependency Injection: registrerer regel (14 dage), lager og RabbitMQ-afsender
-builder.Services.AddSingleton(new InactivityPolicy(TimeSpan.FromDays(14)));
+// Læser grænsen fra konfiguration (standard 14 dage), så den kan ændres ved demo uden at rette koden
+var inactivityDays = builder.Configuration.GetValue("InactivityPolicy:Days", 14);
+builder.Services.AddSingleton(new InactivityPolicy(TimeSpan.FromDays(inactivityDays)));
 builder.Services.AddSingleton<IActivityRepository, InMemoryActivityRepository>();
 builder.Services.AddSingleton<IInactivityEventPublisher, RabbitMqEventPublisher>();
 

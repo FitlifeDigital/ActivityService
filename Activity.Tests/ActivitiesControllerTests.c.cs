@@ -63,14 +63,14 @@ public class ActivitiesControllerTests
     public async Task GetMemberStatus_InactiveMember_PublishesEvent()
     {
         var memberId = Guid.NewGuid();
+        var lastActivity = DateTime.UtcNow.AddDays(-15);
         var mockRepo = new Mock<IActivityRepository>();
-        mockRepo.Setup(r => r.GetLastActivity(memberId)).Returns(DateTime.UtcNow.AddDays(-15));
+        mockRepo.Setup(r => r.GetLastActivity(memberId)).Returns(lastActivity);
         var mockPublisher = new Mock<IInactivityEventPublisher>();
 
         var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)), mockPublisher.Object);
         await controller.GetMemberStatus(memberId);
 
-        // Bekræfter at PublishMemberInactiveAsync blev kaldt præcis 1 gang med >= 14 dage
-        mockPublisher.Verify(p => p.PublishMemberInactiveAsync(memberId, It.Is<int>(d => d >= 14)), Times.Once);
+        mockPublisher.Verify(p => p.PublishMemberInactiveAsync(memberId, lastActivity, It.Is<int>(d => d >= 14)), Times.Once);
     }
 }
