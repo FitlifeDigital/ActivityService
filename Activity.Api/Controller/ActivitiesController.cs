@@ -1,16 +1,18 @@
-﻿using Activity.Api.Domain;
+﻿using System.Security.Claims;
+using Activity.Api.Domain;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Activity.Api.Controllers;
 
 [ApiController]
+[Authorize]
 public class ActivitiesController : ControllerBase
 {
     private readonly IActivityRepository _repository;
     private readonly InactivityPolicy _policy;
     private readonly IInactivityEventPublisher? _eventPublisher;
 
-    // Får repository, inaktivitetsregel og RabbitMQ-publisher ind via Dependency Injection
     public ActivitiesController(
         IActivityRepository repository,
         InactivityPolicy policy,
@@ -24,14 +26,15 @@ public class ActivitiesController : ControllerBase
     [HttpPost("activities")]
     public IActionResult RegisterActivity([FromBody] RegisterActivityRequest request)
     {
-        // Validerer input og returnerer 400 Bad Request ved ugyldige data
         if (request.MemberId == Guid.Empty)
             return BadRequest("MemberId skal være et gyldigt GUID.");
 
         if (string.IsNullOrWhiteSpace(request.ActivityType))
             return BadRequest("ActivityType mangler.");
 
-        // Bruger nuværende tidspunkt, hvis der ikke er sendt en dato med
+        if (!IsService() && !IsOwnMember(request.MemberId))
+            return Forbid();
+
         var timestamp = request.OccurredAtUtc ?? DateTime.UtcNow;
         _repository.SaveLastActivity(request.MemberId, timestamp);
 
@@ -46,12 +49,13 @@ public class ActivitiesController : ControllerBase
     [HttpGet("members/{id:guid}/status")]
     public async Task<IActionResult> GetMemberStatus(Guid id)
     {
-        // Henter sidste aktivitet og beregner om medlemmet er inaktivt (14+ dage)
+        if (!IsTrainerOrService() && !IsOwnMember(id))
+            return Forbid();
+
         var lastActivity = _repository.GetLastActivity(id);
         var isInactive = _policy.IsInactive(lastActivity, DateTime.UtcNow);
         var daysSince = _policy.DaysSinceLastActivity(lastActivity, DateTime.UtcNow);
 
-        // Hvis medlemmet er inaktivt (og har trænet før), sendes event asynkront til RabbitMQ
         if (isInactive && lastActivity is not null && daysSince > 0 && _eventPublisher is not null)
             await _eventPublisher.PublishMemberInactiveAsync(id, lastActivity.Value, daysSince);
 
@@ -63,6 +67,20 @@ public class ActivitiesController : ControllerBase
             LastActivityUtc = lastActivity
         });
     }
+
+    private Guid? GetUserId()
+    {
+        var raw = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        return Guid.TryParse(raw, out var id) ? id : null;
+    }
+
+    private bool HasRole(string role) =>
+        User.Claims.Any(c => (c.Type == ClaimTypes.Role || c.Type == "role") &&
+                             c.Value.Equals(role, StringComparison.OrdinalIgnoreCase));
+
+    private bool IsOwnMember(Guid memberId) => HasRole("member") && GetUserId() == memberId;
+    private bool IsService() => HasRole("service");
+    private bool IsTrainerOrService() => HasRole("trainer") || HasRole("service");
 }
 
 public record RegisterActivityRequest(
