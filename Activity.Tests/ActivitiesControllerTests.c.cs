@@ -1,5 +1,7 @@
-﻿using Activity.Api.Controllers;
+﻿using System.Security.Claims;
+using Activity.Api.Controllers;
 using Activity.Api.Domain;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
@@ -9,16 +11,32 @@ namespace Activity.Tests;
 [TestClass]
 public class ActivitiesControllerTests
 {
-    // Tester at GET status henter fra repository og svarer 200 OK
+    private static ActivitiesController CreateController(
+        IActivityRepository repo,
+        Guid userId,
+        string role,
+        IInactivityEventPublisher? publisher = null)
+    {
+        var claims = new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+            new Claim(ClaimTypes.Role, role)
+        };
+        var user = new ClaimsPrincipal(new ClaimsIdentity(claims, "TestJwt"));
+        return new ActivitiesController(repo, new InactivityPolicy(TimeSpan.FromDays(14)), publisher)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
+        };
+    }
+
     [TestMethod]
     public async Task GetMemberStatus_CallsRepository_AndReturnsOk()
     {
         var memberId = Guid.NewGuid();
         var mockRepo = new Mock<IActivityRepository>();
-        mockRepo.Setup(r => r.GetLastActivity(memberId))
-            .Returns(DateTime.UtcNow.AddDays(-2));
+        mockRepo.Setup(r => r.GetLastActivity(memberId)).Returns(DateTime.UtcNow.AddDays(-2));
 
-        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
+        var controller = CreateController(mockRepo.Object, memberId, "member");
         var result = await controller.GetMemberStatus(memberId);
 
         var okResult = result as OkObjectResult;
@@ -27,13 +45,12 @@ public class ActivitiesControllerTests
         mockRepo.Verify(r => r.GetLastActivity(memberId), Times.Once);
     }
 
-    // Tester at gyldig POST aktivitet gemmes én gang og giver 201 Created
     [TestMethod]
     public void RegisterActivity_ValidRequest_ReturnsCreated()
     {
         var memberId = Guid.NewGuid();
         var mockRepo = new Mock<IActivityRepository>();
-        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
+        var controller = CreateController(mockRepo.Object, memberId, "member");
 
         var result = controller.RegisterActivity(new RegisterActivityRequest(memberId, "Fitness"));
 
@@ -43,12 +60,11 @@ public class ActivitiesControllerTests
         mockRepo.Verify(r => r.SaveLastActivity(memberId, It.IsAny<DateTime>()), Times.Once);
     }
 
-    // Tester at ugyldigt MemberId afvises med 400 Bad Request og aldrig gemmes
     [TestMethod]
     public void RegisterActivity_EmptyMemberId_ReturnsBadRequest()
     {
         var mockRepo = new Mock<IActivityRepository>();
-        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)));
+        var controller = CreateController(mockRepo.Object, Guid.NewGuid(), "member");
 
         var result = controller.RegisterActivity(new RegisterActivityRequest(Guid.Empty, "Fitness"));
 
@@ -58,7 +74,6 @@ public class ActivitiesControllerTests
         mockRepo.Verify(r => r.SaveLastActivity(It.IsAny<Guid>(), It.IsAny<DateTime>()), Times.Never);
     }
 
-    // Tester med Moq at RabbitMQ-eventet bliver sendt, når et medlem har været inaktivt i 15 dage
     [TestMethod]
     public async Task GetMemberStatus_InactiveMember_PublishesEvent()
     {
@@ -68,9 +83,32 @@ public class ActivitiesControllerTests
         mockRepo.Setup(r => r.GetLastActivity(memberId)).Returns(lastActivity);
         var mockPublisher = new Mock<IInactivityEventPublisher>();
 
-        var controller = new ActivitiesController(mockRepo.Object, new InactivityPolicy(TimeSpan.FromDays(14)), mockPublisher.Object);
+        var controller = CreateController(mockRepo.Object, Guid.NewGuid(), "trainer", mockPublisher.Object);
         await controller.GetMemberStatus(memberId);
 
         mockPublisher.Verify(p => p.PublishMemberInactiveAsync(memberId, lastActivity, It.Is<int>(d => d >= 14)), Times.Once);
+    }
+
+    [TestMethod]
+    public void RegisterActivity_OtherMember_ReturnsForbid()
+    {
+        var mockRepo = new Mock<IActivityRepository>();
+        var controller = CreateController(mockRepo.Object, Guid.NewGuid(), "member");
+
+        var result = controller.RegisterActivity(new RegisterActivityRequest(Guid.NewGuid(), "Fitness"));
+
+        Assert.IsInstanceOfType(result, typeof(ForbidResult));
+        mockRepo.Verify(r => r.SaveLastActivity(It.IsAny<Guid>(), It.IsAny<DateTime>()), Times.Never);
+    }
+
+    [TestMethod]
+    public async Task GetMemberStatus_OtherMember_ReturnsForbid()
+    {
+        var mockRepo = new Mock<IActivityRepository>();
+        var controller = CreateController(mockRepo.Object, Guid.NewGuid(), "member");
+
+        var result = await controller.GetMemberStatus(Guid.NewGuid());
+
+        Assert.IsInstanceOfType(result, typeof(ForbidResult));
     }
 }
